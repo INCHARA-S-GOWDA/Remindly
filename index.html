@@ -399,6 +399,7 @@ body.phone .lp{grid-template-columns:1fr}body.phone .lp-form{order:-1;padding:28
 @media (min-width:700px){body.phone .tabs{left:50%;right:auto;width:518px;margin-left:-259px;bottom:27px;border-radius:0 0 33px 33px}}
 
  .dose-simple{padding:30px;border-radius:28px;box-shadow:none;background:white!important;border:1px solid #e2e8f0}.dose-simple h2{font-size:30px;line-height:1.2}.dose-clock{display:flex;align-items:center;gap:12px;color:#2563EB;font-size:25px;font-weight:700}.dose-simple .big{min-height:72px;font-size:22px;background:#16A34A}.dose-simple p{font-size:19px;color:#334155}.code{font-size:28px;letter-spacing:3px;overflow-wrap:anywhere}.gear-chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.gear-chips span{display:inline-flex;align-items:center;gap:7px;background:#EAF1FF;color:#1D4ED8;border-radius:12px;padding:9px 13px;font-weight:600;font-size:15px;text-shadow:none}
+.dot.notTaken{background:#DC2626}.dot.snoozed{background:#F59E0B}.dot.due,.dot.earlier{background:#9CA3AF}.chip.notTaken{background:#FEE2E2;color:#B91C1C}.chip.snoozed{background:#FFEDD5;color:#C2410C}
 </style>
 </head>
 <body>
@@ -485,7 +486,7 @@ const Local = (() => {
     listen(code,cb){ const f=()=>{ const g=load().groups[code]; if(g) cb({name:g.name||"Family group",members:Object.entries(g.members).map(([uid,m])=>({uid,...m})),meds:Object.values(g.meds).map(m=>({...m,patientId:m.patientId||(Object.keys(g.members).find(id=>g.members[id].role==='elderly')||null)})),logs:g.logs}); }; listeners.push(f); f(); return ()=>{listeners=listeners.filter(x=>x!==f)}; },
     async addMed(code,m){ const d=load(), u=me(d), g=d.groups[code]; if(!u||u.groupCode!==code||!g?.members[u.uid]||g.members[m.patientId]?.role!=='elderly') throw new Error('Choose a patient in this group.'); g.meds[m.id]=m; save(d); },
     async removeMed(code,id){ const d=load(); delete d.groups[code].meds[id]; save(d); },
-    async setTaken(code,key,log){ const d=load(), u=me(d), g=d.groups[code], m=g?.meds[key.split('_')[0]]; if(!u||u.groupCode!==code||!g?.members[u.uid]||!m) return; const owner=m.patientId||Object.keys(g.members).find(id=>g.members[id].role==='elderly'); if(log ? (log.helped ? u.role!=='family' : u.role!=='elderly'||u.uid!==owner) : g.logs[key]?.byUid!==u.uid) return; if(log){if(g.logs[key])return; g.logs[key]={...log,byUid:u.uid};} else delete g.logs[key]; save(d); }
+    async setTaken(code,key,log){ const d=load(), u=me(d), g=d.groups[code], m=g?.meds[key.split('_')[0]]; if(!u||u.groupCode!==code||!g?.members[u.uid]||!m) return; const owner=m.patientId||Object.keys(g.members).find(id=>g.members[id].role==='elderly'); if(log ? (log.helped ? u.role!=='family' : u.role!=='elderly'||u.uid!==owner) : g.logs[key]?.byUid!==u.uid) return; if(log){if(g.logs[key] && !['snoozed','notTaken'].includes(g.logs[key].status))return; g.logs[key]={...log,byUid:u.uid};} else delete g.logs[key]; save(d); }
   };
 })();
 
@@ -517,11 +518,12 @@ async function fetchWeather(force){
   }catch(e){ W.error="Couldn't load the forecast."; }
   W.loading=false; refresh();
 }
-async function findCity(name){
-  const r=await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=1`); const j=await r.json();
-  if(!j.results||!j.results.length) throw new Error('City not found. Try another spelling.');
-  const c=j.results[0]; return {name:[c.name,c.admin1].filter(Boolean).join(', '),lat:c.latitude,lon:c.longitude};
+async function searchCities(name){
+  const r=await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=10&language=en&format=json`);
+  if(!r.ok) throw new Error('City search unavailable. Try again.');
+  const j=await r.json(); return (j.results||[]).map(c=>({name:[c.name,c.admin1,c.country].filter(Boolean).join(', '),lat:c.latitude,lon:c.longitude}));
 }
+async function findCity(name){ const results=await searchCities(name); if(!results.length) throw new Error('City not found. Try another spelling.'); return results[0]; }
 function setLoc(l){ W.loc=l; W.data=null; jset('remindly_loc',l); fetchWeather(true); }
 
 /* Look at the next N hours (how long you'll be out) and turn the forecast into a plain tip */
@@ -680,9 +682,12 @@ function medHero(){
 }
 
 /* ================= MEDICINE (dose logic + views) ================= */
+const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const repeatDays=m=>Array.isArray(m.repeatDays)?m.repeatDays:[0,1,2,3,4,5,6];
+const repeatLabel=m=>repeatDays(m).length===7?'Every day':repeatDays(m).map(d=>weekdays[d]).join(', ');
 function dosesFor(date, allPatients=false){
   const out=[];
-  S.meds.filter(m=>S.members.some(p=>p.uid===m.patientId&&p.role==='elderly')&&(allPatients||user?.role==='family'||m.patientId===user?.uid)).forEach(m=>m.times.forEach(t=>{
+  S.meds.filter(m=>repeatDays(m).includes(new Date(date+'T12:00:00').getDay())&&S.members.some(p=>p.uid===m.patientId&&p.role==='elderly')&&(allPatients||user?.role==='family'||m.patientId===user?.uid)).forEach(m=>m.times.forEach(t=>{
     const due=new Date(`${date}T${t}:00`).getTime();
     if(new Date(`${date}T23:59:59`).getTime() < m.createdAt) return;          // day before the medicine existed
     // added after today's time already passed: still show it (so it can be ticked), but never call it "Missed"
@@ -690,29 +695,32 @@ function dosesFor(date, allPatients=false){
   }));
   return out.sort((a,b)=>a.due-b.due);
 }
-function statusOf(d){ if(S.logs[d.key]) return 'taken'; if(d.late) return 'earlier'; const now=Date.now(); if(now<d.due) return 'pending'; if(now<=d.due+GRACE_MIN*60000) return 'due'; return 'missed'; }
-const label={taken:'Taken',pending:'Pending',due:'Due now',missed:'Missed',earlier:'Earlier today'};
+function statusOf(d){ if(S.logs[d.key]) return S.logs[d.key].status==='notTaken'?'notTaken':S.logs[d.key].status==='snoozed'?'snoozed':'taken'; if(d.late) return 'earlier'; const now=Date.now(); if(now<d.due) return 'pending'; if(now<=d.due+GRACE_MIN*60000) return 'due'; return 'missed'; }
+const label={notTaken:'Not taken',snoozed:'Snoozed',taken:'Taken',pending:'Pending',due:'Due now',missed:'Missed',earlier:'Earlier today'};
 const elder=()=>S.members.find(m=>m.role==='elderly');
 const patientName=m=>S.members.find(p=>p.uid===m.patientId)?.name||'Unassigned';
 const patientLabel=m=>`<div class="sub">For ${esc(patientName(m))}</div>`;
 const canUndo=log=>log?.byUid===user?.uid;
 async function take(key,byOther){ await B.setTaken(user.groupCode,key,{takenAt:Date.now(),by:user.name,byRole:user.role,helped:!!byOther}); }
+async function notTaken(key){await B.setTaken(user.groupCode,key,{status:'notTaken',by:user.name,byRole:user.role,helped:false});}
+async function snooze(d){await B.setTaken(user.groupCode,d.key,{status:'snoozed',until:Date.now()+600000,by:user.name,byRole:user.role,helped:false});}
 async function undo(key){ await B.setTaken(user.groupCode,key,null); }
 
 let audioCtx=null;
 function alarmSound(){ if(!audioCtx||audioCtx.state!=='running') return; for(let i=0;i<3;i++){ const o=audioCtx.createOscillator(),g=audioCtx.createGain(); o.connect(g);g.connect(audioCtx.destination);o.frequency.value=740;const t=audioCtx.currentTime+i*.45;g.gain.setValueAtTime(.18,t);g.gain.exponentialRampToValueAtTime(.001,t+.3);o.start(t);o.stop(t+.31); } }
 let alarmKey='', lastRing=0;
 const snoozeKey=d=>`remindly_snooze_${user.uid}_${user.groupCode}_${d.key}`;
-const snoozedUntil=d=>Number(localStorage.getItem(snoozeKey(d))||0);
+const snoozedUntil=d=>Number(S.logs[d.key]?.until||0);
 function maybeNotify(){
   const panel=$('#dosealert');
-  const d=user?.role==='elderly'&&user.groupCode?dosesFor(dateKey()).find(d=>!S.logs[d.key] && (snoozedUntil(d)?Date.now()>=snoozedUntil(d):statusOf(d)==='due')):null;
+  const d=user?.role==='elderly'&&user.groupCode?dosesFor(dateKey()).find(d=>(!S.logs[d.key]||S.logs[d.key].status==='snoozed') && (snoozedUntil(d)?Date.now()>=snoozedUntil(d):statusOf(d)==='due')):null;
   if(!d){panel.style.display='none';panel.hidden=true;alarmKey='';return;}
   if(alarmKey!==d.key || panel.hidden){
     alarmKey=d.key;lastRing=0;panel.hidden=false;panel.style.display='flex';
-    panel.innerHTML=`<section role="alertdialog" aria-modal="true" aria-label="Medicine reminder" class="card" style="width:min(460px,100%);padding:28px;text-align:center"><div class="ico" style="margin:auto">${ico('pill',30)}</div><h2 style="margin-top:16px">Time to take your medicine</h2><h1 style="color:var(--blue);margin:16px 0">${esc(d.med.name)}</h1><p>${esc(d.med.dose||'')} · ${fmtTime(d.time)}</p><button class="big" id="alarmtaken">Mark as Taken</button><button class="ghost" id="alarmsnooze" style="margin-top:12px;width:100%">Remind me in 10 minutes</button><button class="link" id="alarmsound" style="margin-top:12px">Enable alarm sound</button></section>`;
+    panel.innerHTML=`<section role="alertdialog" aria-modal="true" aria-label="Medicine reminder" class="card" style="width:min(460px,100%);padding:28px;text-align:center"><div class="ico" style="margin:auto">${ico('pill',30)}</div><h2 style="margin-top:16px">Time to take your medicine</h2><h1 style="color:var(--blue);margin:16px 0">${esc(d.med.name)}</h1><p>${esc(d.med.dose||'')} · ${fmtTime(d.time)}</p><button class="big" id="alarmtaken">Mark as Taken</button><button class="danger" id="alarmnot" style="width:100%;margin-top:10px">Not Taken</button><button class="ghost" id="alarmsnooze" style="margin-top:12px;width:100%">Remind me in 10 minutes</button><button class="link" id="alarmsound" style="margin-top:12px">Enable alarm sound</button></section>`;
     $('#alarmtaken').onclick=async()=>{await take(d.key,false);localStorage.removeItem(snoozeKey(d));maybeNotify();};
-    $('#alarmsnooze').onclick=()=>{localStorage.setItem(snoozeKey(d),String(Date.now()+600000));maybeNotify();toast('Reminder snoozed for 10 minutes');};
+    $('#alarmnot').onclick=async()=>{await notTaken(d.key);maybeNotify();};
+    $('#alarmsnooze').onclick=async()=>{await snooze(d);maybeNotify();toast('Reminder snoozed for 10 minutes');};
     $('#alarmsound').onclick=async()=>{await unlockAlarm();alarmSound();};
   }
   if(Date.now()-lastRing>=5000&&audioCtx?.state==='running'){alarmSound();lastRing=Date.now();}
@@ -725,7 +733,8 @@ function notifBanner(){ return `<div class="banner blue"><button class="ghost" i
 function doseCard(d,mode){
   const st=statusOf(d), log=S.logs[d.key]; let action='';
   if(st==='taken'){ const who=log.helped?`Given by ${esc(log.by)} at ${fmtStamp(log.takenAt)}`:`Taken at ${fmtStamp(log.takenAt)}`; action=`<div class="sub ic" style="color:#067647">${ico('check',16,2.6)} ${who} ${canUndo(log)?`<button class="link" data-undo="${d.key}">Undo</button>`:''}</div>`; }
-  else if(mode==='elder') action=`<button class="big" data-take="${d.key}">${st==='missed'?'I took it late':'Mark as Taken'}</button>`;
+  else if(st==='notTaken') action=`<div class="sub">Not taken ${canUndo(log)?`<button class="link" data-undo="${d.key}">Undo</button>`:''}</div>`;
+  else if(mode==='elder') action=`<button class="big" data-take="${d.key}">${st==='missed'?'I took it late':'Mark as Taken'}</button><button class="danger" style="width:100%;margin-top:8px" data-not="${d.key}">Not Taken</button>`;
   else if(mode==='family') action=`<button class="ghost" style="margin-top:10px" data-give="${d.key}">Mark as Given</button>`;
   return `<div class="card dose-simple ${st}"><div class="dose-clock">${ico('clock',28)} ${fmtTime(d.time)}</div><div class="row" style="justify-content:flex-start;margin:20px 0"><div class="ico">${ico('pill',30)}</div><h2>${esc(d.med.name)}</h2></div>${patientLabel(d.med)}${d.med.dose?`<p>${esc(d.med.dose)}</p>`:''}<span class="chip ${st}">${label[st]}</span>${st!=='taken'&&mode==='elder'?'<p>Tap the large green button below once you have taken your medicine.</p>':''}${action}</div>`;
 }
@@ -751,19 +760,19 @@ function familyToday(){
 }
 function medListHTML(){
   if(!S.meds.length) return `<p class="sub">No medicines added yet.</p>`;
-  return '<div class="grid">'+S.meds.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(m=>`<div class="card"><div class="row"><div><div class="name">${esc(m.name)}</div><div class="sub">${esc(m.dose||'')}</div>${patientLabel(m)}</div><button class="danger" data-del="${m.id}" aria-label="Remove ${esc(m.name)}">Remove</button></div><div class="times" style="margin-top:10px">${m.times.map(t=>`<span>${fmtTime(t)}</span>`).join('')}</div></div>`).join('')+'</div>';
+  return '<div class="grid">'+S.meds.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(m=>`<div class="card"><div class="row"><div><div class="name">${esc(m.name)}</div><div class="sub">${esc(m.dose||'')}</div>${patientLabel(m)}<div class="sub">Repeat: ${esc(repeatLabel(m))}</div></div><button class="danger" data-del="${m.id}" aria-label="Remove ${esc(m.name)}">Remove</button></div><div class="times" style="margin-top:10px">${m.times.map(t=>`<span>${fmtTime(t)}</span>`).join('')}</div></div>`).join('')+'</div>';
 }
 function medsManage(){
   return `<div class="card"><label for="patientid">Who should take this medicine?</label><select id="patientid"><option value="">Select a patient</option>${S.members.filter(m=>m.role==='elderly').map(m=>`<option value="${esc(m.uid)}">${esc(m.name)}</option>`).join('')}</select><label>Medicine name</label><input id="mname" placeholder="e.g. Blood pressure pill"><label>Dose (optional)</label><input id="mdose" placeholder="e.g. 1 tablet">
-  <label>Time(s) each day</label><div id="mtimes"><input type="time" class="mt" value="08:00"></div><button class="ghost" id="addtime" style="margin-bottom:12px">+ Add another time</button>
+  <label>Repeat on</label><div style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 12px"><button type="button" class="ghost" id="everyday">Every day</button>${[1,2,3,4,5,6,0].map(d=>`<label style="display:flex;align-items:center;gap:5px;margin:0;border:1px solid #dbe4ef;border-radius:8px;padding:8px"><input type="checkbox" class="repeatday" value="${d}" checked style="width:18px;height:18px;margin:0">${weekdays[d]}</label>`).join('')}</div><label>Time(s) on selected days</label><div id="mtimes"><input type="time" class="mt" value="08:00"></div><button class="ghost" id="addtime" style="margin-bottom:12px">+ Add another time</button>
   <div class="err" id="err"></div><button class="big alt" id="addmed">Save medicine</button></div>${medListHTML()}`;
 }
 function historyView(){
-  const rows=[...Array(HISTORY_DAYS).keys()].map(i=>{ const d=new Date(); d.setDate(d.getDate()-i); const k=dateKey(d), ds=dosesFor(k).filter(x=>!x.late||S.logs[x.key]);
-    const st=ds.map(x=>statusOf(x)==='pending'&&k!==dateKey()?'missed':statusOf(x)), done=st.filter(s=>s==='taken').length;
+  const rows=[...Array(HISTORY_DAYS+7).keys()].map(j=>{ const i=j-7; const d=new Date(); d.setDate(d.getDate()-i); const k=dateKey(d), ds=dosesFor(k);
+    const st=ds.map(x=>k>dateKey()?'pending':statusOf(x)==='earlier'?'pending':statusOf(x)), done=st.filter(s=>s==='taken').length;
     const nm=i===0?'Today':i===1?'Yesterday':d.toLocaleDateString([], {weekday:'long',month:'short',day:'numeric'});
-    return `<div class="card"><div class="row"><div class="name" style="font-size:18px">${nm}</div><div class="sub">${ds.length?`${done}/${ds.length}`:'—'}</div></div>${ds.length?`<div class="dots" style="margin-top:8px">${st.map(s=>`<span class="dot ${s}"></span>`).join('')}</div>`:'<div class="sub">Nothing scheduled</div>'}</div>`; }).join('');
-  return `<div class="sub">Green is taken, red is missed, grey is still to come.</div><div class="grid">${rows}</div>`;
+    return `<div class="card"><div class="row"><div class="name" style="font-size:18px">${nm}</div><div class="sub">${ds.length?`${done}/${ds.length}`:'—'}</div></div>${ds.length?`<div class="dots" style="margin-top:8px">${st.map((s,idx)=>`<span class="dot ${s}" title="${esc(ds[idx]?.med.name||'')} ${label[s]||s}"></span>`).join('')}</div>`:'<div class="sub">Nothing scheduled</div>'}</div>`; }).join('');
+  return `<div class="sub">Green: Taken · Red: Not taken / missed · Orange: Snoozed · Grey: Upcoming or pending</div><div class="grid">${rows}</div>`;
 }
 
 /* auth + group screens */
@@ -785,7 +794,7 @@ function groupView(){
 }
 function groupMedicines(){
  const ds=dosesFor(dateKey(),true);
- return `<div class="sec">Today's group medicines</div>${ds.length?`<div class="grid">${ds.map(d=>{const log=S.logs[d.key], st=log?'taken':'pending';return `<div class="card ${st}"><div class="row"><div><div class="name">${esc(d.med.name)}</div>${patientLabel(d.med)}<div class="sub">${fmtTime(d.time)}${d.med.dose?' · '+esc(d.med.dose):''}</div></div><span class="chip ${st}">${log?'Taken':'Pending'}</span></div>${log?`<div class="sub" style="margin-top:10px;color:var(--green)">${log.helped?'Given by '+esc(log.by):'Taken'} at ${fmtStamp(log.takenAt)}</div>`:''}</div>`;}).join('')}</div>`:'<div class="card">No medicines scheduled today.</div>'}`;
+ return `<div class="sec">Today's group medicines</div>${ds.length?`<div class="grid">${ds.map(d=>{const log=S.logs[d.key], st=log?statusOf(d):'pending';return `<div class="card ${st}"><div class="row"><div><div class="name">${esc(d.med.name)}</div>${patientLabel(d.med)}<div class="sub">${fmtTime(d.time)}${d.med.dose?' · '+esc(d.med.dose):''}</div></div><span class="chip ${st}">${label[st]}</span></div>${st==='taken'?`<div class="sub" style="margin-top:10px;color:var(--green)">${log.helped?'Given by '+esc(log.by):'Taken'} at ${fmtStamp(log.takenAt)}</div>`:''}</div>`;}).join('')}</div>`:'<div class="card">No medicines scheduled today.</div>'}`;
 }
 function groupPage(){ if(!user.groupCode) return groupView(); return `<div class="ph"><h1>${esc(S.name||"Family group")}</h1></div><div class="card"><h3>Family Pairing Code</h3><div class="code">${esc(user.groupCode)}</div><button class="ghost" id="copycode" style="width:100%">Copy Pairing Code</button></div><div class="card"><h3>Members</h3>${S.members.map(m=>`<p>${esc(m.name)} — ${m.role==='elderly'?'Taking medicine':'Family member'}</p>`).join('')}<button class="danger" id="leave">Leave group</button></div>${groupMedicines()}`; }
 function medView(){
@@ -858,7 +867,19 @@ function bindBody(){
 
   on('[data-mtab]',b=>b.onclick=()=>{ medTab=b.dataset.mtab; refresh(true); });
   // weather
-  const cg=$('#citygo'); if(cg){ const go=async()=>{ const v=$('#city').value.trim(); if(!v) return; $('#werr').textContent='Searching…'; try{ setLoc(await findCity(v)); }catch(e){ $('#werr').textContent=e.message||"Couldn't search. Check your connection."; } }; cg.onclick=go; $('#city').onkeydown=e=>{ if(e.key==='Enter') go(); }; }
+  const cg=$('#citygo'); if(cg){
+    const input=$('#city'), err=$('#werr'), suggestions=document.createElement('div');
+    suggestions.style.cssText='display:grid;gap:4px;margin:6px 0;width:100%'; err.before(suggestions);
+    let timer, seq=0;
+    const choose=c=>{++seq;clearTimeout(timer);suggestions.replaceChildren();setLoc(c);};
+    const show=async()=>{ const v=input.value.trim(), token=++seq; suggestions.replaceChildren(); if(v.length<2){err.textContent='';return;} err.textContent='Searching…';
+      try{const results=await searchCities(v); if(token!==seq||!input.isConnected||input.value.trim()!==v)return; err.textContent=results.length?'':'No matching cities. Try more letters.';
+        results.forEach(c=>{const btn=document.createElement('button');btn.type='button';btn.className='w';btn.style.cssText='background:#fff;color:#1e3a8a;text-align:left;white-space:normal';btn.textContent=c.name;btn.onclick=()=>choose(c);suggestions.appendChild(btn);});
+      }catch(e){if(token===seq&&input.isConnected)err.textContent='Could not search cities. Check your internet connection.';}
+    };
+    input.oninput=()=>{++seq;clearTimeout(timer);suggestions.replaceChildren();err.textContent='';if(input.value.trim().length>=2)timer=setTimeout(show,300);};
+    cg.onclick=()=>{clearTimeout(timer);show();}; input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();cg.click();}};
+  }
   const geo=$('#geo'); if(geo) geo.onclick=()=>{ if(!navigator.geolocation){ $('#werr').textContent='Location is not available. Type your city instead.'; return; } $('#werr').textContent='Finding you…'; navigator.geolocation.getCurrentPosition(p=>setLoc({name:'Your location',lat:p.coords.latitude,lon:p.coords.longitude}),()=>{ $('#werr').textContent='Location was blocked. Type your city instead.'; }); };
   const cl=$('#chgloc'); if(cl) cl.onclick=()=>{ W.loc=null; W.data=null; jset('remindly_loc',null); refresh(true); };
   on('[data-wxopen]',b=>b.onclick=e=>{ if(e.target.closest('button,input')) return; if(!W.data) return; tab='weather'; wxOpen=true; window.scrollTo(0,0); refresh(true); });
@@ -871,6 +892,7 @@ function bindBody(){
 
   // medicine
   on('[data-take]',b=>b.onclick=()=>take(b.dataset.take,false));
+  on('[data-not]',b=>b.onclick=()=>notTaken(b.dataset.not));
   on('[data-give]',b=>b.onclick=()=>take(b.dataset.give,true));
   on('[data-undo]',b=>b.onclick=()=>undo(b.dataset.undo));
   on('[data-del]',b=>b.onclick=()=>{ if(confirm('Remove this medicine and its reminders?')) B.removeMed(user.groupCode,b.dataset.del); });
@@ -890,10 +912,10 @@ function bindBody(){
   const cp=$('#copycode'); if(cp) cp.onclick=async()=>{try{await navigator.clipboard.writeText(user.groupCode);toast('Pairing code copied');}catch(e){toast('Select and copy the code manually');}};
   const jn=$('#join'); if(jn) jn.onclick=async()=>{ const code=$('#code').value.trim().toUpperCase(); try{ if(code.length!==11) throw new Error('Enter the full pairing code.'); await B.joinGroup(code); if(user) user.groupCode=code; startListen(); refresh(true); }catch(e){ const el=$('#err'); if(el) el.textContent=e.message; } };
   const mg=$('#mk'); if(mg) mg.onclick=async()=>{ const name=$('#groupname').value.trim(); if(!name){$('#gerr').textContent="Please enter a group name."; return;} const code=await B.createGroup(name); if(user) user.groupCode=code; startListen(); refresh(true); };
-  const at=$('#addtime'); if(at){ at.onclick=()=>{ const i=document.createElement('input'); i.type='time'; i.className='mt'; i.value='20:00'; $('#mtimes').appendChild(i); };
+  const at=$('#addtime'); if(at){ $('#everyday').onclick=()=>document.querySelectorAll('.repeatday').forEach(c=>c.checked=true); at.onclick=()=>{ const i=document.createElement('input'); i.type='time'; i.className='mt'; i.value='20:00'; $('#mtimes').appendChild(i); };
     $('#addmed').onclick=async()=>{ const name=$('#mname').value.trim(), times=[...new Set([...document.querySelectorAll('.mt')].map(i=>i.value).filter(Boolean))].sort();
       const patientId=$('#patientid').value; if(!patientId){$('#err').textContent='Please select a patient.';return;} if(!name){ $('#err').textContent='Please enter a medicine name.'; return; } if(!times.length){ $('#err').textContent='Please choose at least one time.'; return; }
-      await B.addMed(user.groupCode,{id:rid(8),patientId,name,dose:$('#mdose').value.trim(),times,createdAt:Date.now(),addedBy:user.name}); medTab='today'; refresh(true); }; }
+      const repeatDays=[...document.querySelectorAll('.repeatday:checked')].map(c=>Number(c.value)); if(!repeatDays.length){$('#err').textContent='Choose at least one repeat day.';return;} await B.addMed(user.groupCode,{id:rid(8),patientId,name,repeatDays,dose:$('#mdose').value.trim(),times,createdAt:Date.now(),addedBy:user.name}); medTab='today'; refresh(true); }; }
 }
 
 /* ================= BOOT ================= */
